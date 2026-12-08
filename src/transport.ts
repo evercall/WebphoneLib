@@ -104,10 +104,10 @@ const logLevelConversion: Record<Core.Levels, LogLevel> = {
 };
 
 const otherLogLevelConversion: Record<SIPLogLevel, LogLevel> = {
-  log: 'info',
-  error: 'error',
-  debug: 'debug',
-  warn: 'warn'
+  log: 'debug',
+  error: 'warn',
+  debug: 'verbose',
+  warn: 'info'
 };
 
 const connector: LogConnector = (level, category, label, content) => {
