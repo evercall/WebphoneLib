@@ -1,9 +1,7 @@
 import { EventEmitter } from 'node:events';
 
-import * as Features from './features';
 import { eqSet } from './lib/utils';
 import { log } from './logger';
-import * as Time from './time';
 import { IMediaInput } from './types';
 
 export interface IAudioDevice {
@@ -27,8 +25,6 @@ interface IMediaDevices {
   ): EventEmitter;
 }
 
-const UPDATE_INTERVAL = 1 * Time.second;
-
 /**
  * Offers an abstraction over Media permissions and device enumeration for use
  * with WebRTC.
@@ -42,8 +38,8 @@ class MediaSingleton
   implements IMediaDevices
 {
   private allDevices: IAudioDevice[] = [];
-  private requestPermissionPromise: Promise<void>;
-  private timer: number = undefined;
+  private requestPermissionPromise?: Promise<void>;
+  private timer?: number = undefined;
   private hadPermission = false;
 
   public init() {
@@ -74,11 +70,7 @@ class MediaSingleton
   public async checkPermission(): Promise<boolean> {
     const devices = await navigator.mediaDevices.enumerateDevices();
 
-    if (devices.length && devices[0].label) {
-      return true;
-    }
-
-    return false;
+    return devices.length > 0 && devices[0].label.length > 0;
   }
 
   public async requestPermission(): Promise<void> {
@@ -143,10 +135,10 @@ class MediaSingleton
     stream.getTracks().forEach(track => track.stop());
   }
 
-  private async enumerateDevices(): Promise<MediaDeviceInfo[]> {
+  private async enumerateDevices(): Promise<MediaDeviceInfo[] | undefined> {
     const devices = await navigator.mediaDevices.enumerateDevices();
 
-    if (devices.length && devices[0].label) {
+    if (devices.length > 0 && devices[0].label.length > 0) {
       return devices;
     }
 
@@ -177,9 +169,9 @@ class MediaSingleton
   private updateDevices(enumeratedDevices: MediaDeviceInfo[]) {
     // Map the found devices to our own format, and filter out videoinput's.
     const allDevices = enumeratedDevices
-      .map((d: MediaDeviceInfo): IAudioDevice => {
+      .map((d: MediaDeviceInfo): IAudioDevice | undefined => {
         if (!d.label) {
-          // This should not happen, but safe guard that devices without a name
+          // This should not happen, but safeguard that devices without a name
           // cannot enter our device state.
           return undefined;
         }

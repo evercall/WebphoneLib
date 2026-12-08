@@ -10,6 +10,7 @@ import { log } from './logger';
 import { Media } from './media';
 import { SessionImpl } from './session';
 import { IMedia, IMediaInput, IMediaOutput } from './types';
+import { SessionDescriptionHandler } from 'sip.js';
 
 interface IRTCPeerConnectionLegacy extends RTCPeerConnection {
   getRemoteStreams: () => MediaStream[];
@@ -17,7 +18,7 @@ interface IRTCPeerConnectionLegacy extends RTCPeerConnection {
 }
 
 export type InternalSession = Session & {
-  _sessionDescriptionHandler: {
+  sessionDescriptionHandler?: SessionDescriptionHandler & {
     peerConnection: IRTCPeerConnectionLegacy;
   };
 
@@ -42,12 +43,12 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
   public readonly input: IMediaInput;
   public readonly output: IMediaOutput;
 
-  private session: SessionImpl;
+  private session: InternalSession;
 
   private media: IMedia;
-  private audioOutput: HTMLAudioElement;
-  private inputStream: MediaStream;
-  private inputNode: GainNode;
+  private audioOutput?: HTMLAudioElement;
+  private inputStream?: MediaStream;
+  private inputNode?: GainNode;
 
   public constructor(session: SessionImpl, media: IMedia) {
     super();
@@ -55,7 +56,7 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
     this.session = (session as any).session;
 
     // This link is for the custom SessionDescriptionHandler.
-    (this.session as any).__media = this;
+    this.session.__media = this;
 
     // Make a copy of media.
     this.media = {
@@ -158,7 +159,7 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
     await audioContext.resume();
     if (newOutput.id) {
       if (Features.webaudio.setSinkId) {
-        await (audio as any).setSinkId(newOutput.id);
+        await audio.setSinkId(newOutput.id);
       } else {
         log.warn('cannot set output device: setSinkId is not supported', 'session-media');
       }
@@ -169,7 +170,9 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
 
     this.audioOutput = audio;
     this.media.output = newOutput;
-    audio.srcObject = (this.session as any).__streams.remoteStream;
+    if (this.session.__streams) {
+      audio.srcObject = this.session.__streams.remoteStream;
+    }
 
     // This can fail if autoplay is not yet allowed.
     await audio.play();
@@ -195,16 +198,20 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
     if (this.inputNode) {
       if (newMuted) {
         try {
-          this.inputNode.disconnect((this.session as any).__streams.localStream);
+          if (this.session.__streams) {
+            this.inputNode.disconnect(this.session.__streams.localStream);
+          }
         } catch (e) {
-          if (e && e.name === 'InvalidAccessError') {
+          if (e instanceof Error && e.name === 'InvalidAccessError') {
             log.debug('cannot disconnect input audio node as the input is already muted', 'media');
           } else {
             throw e;
           }
         }
       } else {
-        this.inputNode.connect((this.session as any).__streams.localStream);
+        if (this.session.__streams) {
+          this.inputNode.connect(this.session.__streams.localStream);
+        }
       }
     }
 
@@ -234,9 +241,9 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
     if (this.inputStream) {
       Media.closeStream(this.inputStream);
       try {
-        this.inputNode.disconnect();
-      } catch (e) {
-        if (e && e.name === 'InvalidAccessError') {
+        this.inputNode?.disconnect();
+      } catch (e: unknown) {
+        if (e instanceof Error && e.name === 'InvalidAccessError') {
           log.debug(
             'cannot disconnect input audio node as the input audio node is already disconnected',
             'media'
@@ -254,7 +261,7 @@ export class SessionMedia extends EventEmitter implements ISessionMedia {
       // effect. It should be garbage collected if we don't keep references to
       // it.
       this.audioOutput.pause();
-      this.audioOutput.srcObject = undefined;
+      this.audioOutput.srcObject = null;
     }
   }
 }

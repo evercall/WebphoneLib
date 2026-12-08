@@ -1,5 +1,10 @@
 import { ITransportDelegate } from './transport';
-import { InviterOptions } from 'sip.js/lib/api';
+import { InviterOptions, LogLevel } from 'sip.js/lib/api';
+
+export interface HealthCheckerOptions {
+  sipOptionsInterval: number;
+  noResponseTimeout: number;
+}
 
 export interface IClientOptions {
   account: {
@@ -15,6 +20,8 @@ export interface IClientOptions {
     iceCheckingTimeout?: number;
     alwaysAcquireMediaFirst?: boolean;
     inviterOptions?: InviterOptions;
+    healthCheckerOptions?: HealthCheckerOptions;
+    logLevel?: LogLevel;
   };
   media: IMedia;
   userAgentString?: string;

@@ -2,7 +2,7 @@ const mediaDevices = 'mediaDevices' in window.navigator;
 
 export const webaudio = {
   mediaDevices,
-  setSinkId: 'Audio' in window && 'setSinkId' in new (window as any).Audio(),
+  setSinkId: 'Audio' in window && 'setSinkId' in new window.Audio(),
   getUserMedia: mediaDevices && 'getUserMedia' in window.navigator.mediaDevices,
   audioContext: 'AudioContext' in window || 'webkitAudioContext' in window
 };

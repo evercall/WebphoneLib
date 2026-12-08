@@ -1,10 +1,15 @@
-import { EventEmitter } from 'node:events';
 import { audioContext } from '../audio-context';
 
 /**
  * Generic class type T. For example: `Type<Session>`
  */
-export type Type<T> = new (...args: any[]) => T;
+export type Type<T> = new (...args: unknown[]) => T;
+
+interface RetryConfig {
+  interval: number;
+  limit: number;
+  timeout: number;
+}
 
 export function eqSet<T>(a: Set<T>, b: Set<T>): boolean {
   return a.size === b.size && [...a].every(b.has.bind(b));
@@ -52,7 +57,7 @@ export function jitter(interval: number, percentage: number): number {
  * @param {any} retry - The reference retry object.
  * @returns {any & { interval: number } } The updated retry object.
  */
-export function increaseTimeout(retry: any): any & { interval: number } {
+export function increaseTimeout(retry: RetryConfig): RetryConfig {
   // Make sure that interval doesn't go past the limit.
   if (retry.interval * 2 < retry.limit) {
     retry.interval = retry.interval * 2;

@@ -1,13 +1,18 @@
 import { Web } from 'sip.js';
-import { SessionDescriptionHandler } from 'sip.js/lib/Web';
+import { SessionDescriptionHandler } from 'sip.js';
 
 import { audioContext } from './audio-context';
 import { isPrivateIP } from './lib/utils';
 import { log } from './logger';
+import { InternalSession } from './session-media';
+import { Session } from 'sip.js/lib/api/session';
 
 export function stripPrivateIps(
   description: RTCSessionDescriptionInit
 ): Promise<RTCSessionDescriptionInit> {
+  if (description.sdp === undefined) {
+    return Promise.resolve(description);
+  }
   const lines = description.sdp.split(/\r\n/);
   const filtered = lines.filter(line => {
     const m = /a=candidate:\d+ \d+ (?:udp|tcp) \d+ (\d+\.\d+\.\d+\.\d+)/i.exec(line);
@@ -17,21 +22,42 @@ export function stripPrivateIps(
   return Promise.resolve(description);
 }
 
-export function sessionDescriptionHandlerFactory(session, options): SessionDescriptionHandler {
+export function sessionDescriptionHandlerFactory(
+  session: Session,
+  options: unknown
+): SessionDescriptionHandler {
   const sdh = Web.SessionDescriptionHandler.defaultFactory(session, options);
 
-  session.__streams = {
+  const streams = {
     localStream: audioContext.createMediaStreamDestination(),
     remoteStream: new MediaStream()
   };
 
-  (sdh as any).getMediaStream = async () => {
-    await session.__media.setInput();
-    return session.__streams.localStream.stream;
+  const internalSession = session as InternalSession;
+  internalSession.__streams = streams;
+
+  sdh['getMediaStream'] = async () => {
+    if (
+      '__media' in session &&
+      typeof session.__media === 'object' &&
+      session.__media !== null &&
+      'setInput' in session.__media &&
+      typeof session.__media.setInput === 'function'
+    ) {
+      await session.__media.setInput();
+    }
+
+    return streams.localStream.stream;
   };
 
-  (sdh as any).on('addTrack', async (track, stream) => {
-    const pc = session.sessionDescriptionHandler.peerConnection;
+  sdh.on('addTrack', async (track: MediaStreamTrack) => {
+    void track;
+
+    if (!internalSession.sessionDescriptionHandler) {
+      return;
+    }
+
+    const pc = internalSession.sessionDescriptionHandler.peerConnection;
     // eslint-disable-next-line prefer-rest-params
     log.debug('addTrack' + arguments, 'sessionDescriptionHandlerFactory');
 
@@ -43,16 +69,22 @@ export function sessionDescriptionHandlerFactory(session, options): SessionDescr
           remoteStream.addTrack(rtrack);
         }
       });
-    } else {
+    } else if ('getRemoteStreams' in pc && typeof pc.getRemoteStreams === 'function') {
       remoteStream = pc.getRemoteStreams()[0];
     }
 
-    session.__streams.remoteStream = remoteStream;
-    try {
-      await session.__media.setOutput();
-    } catch (e) {
-      log.error(e, 'sessionDescriptionHandlerFactory');
-      session.__media.emit('mediaFailure');
+    streams.remoteStream = remoteStream;
+    if ('__media' in session && typeof session.__media === 'object' && session.__media !== null) {
+      try {
+        if ('setOutput' in session.__media && typeof session.__media.setOutput === 'function') {
+          await session.__media.setOutput();
+        }
+      } catch (e) {
+        log.error(e, 'sessionDescriptionHandlerFactory');
+        if ('emit' in session.__media && typeof session.__media.emit === 'function') {
+          session.__media.emit('mediaFailure');
+        }
+      }
     }
   });
 

@@ -3,6 +3,7 @@ import { SubscriptionStatus } from './enums';
 export { Subscription } from 'sip.js';
 
 import { log } from './logger';
+import { Notification } from 'sip.js/lib/api/notification';
 
 /**
  * Parse an incoming dialog XML request body and return
@@ -10,7 +11,7 @@ import { log } from './logger';
  * @param {Request} notification - A SIP.js Request object.
  * @returns {string} - The state of the account.
  */
-export function statusFromDialog(notification: any): SubscriptionStatus | string {
+export function statusFromDialog(notification: Notification): SubscriptionStatus | string | null {
   const parser = new DOMParser();
   const xmlDoc = parser ? parser.parseFromString(notification.request.body, 'text/xml') : null;
   const dialogNode = xmlDoc ? xmlDoc.getElementsByTagName('dialog-info')[0] : null;

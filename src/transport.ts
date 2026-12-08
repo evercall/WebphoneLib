@@ -11,17 +11,22 @@ import { Registerer } from 'sip.js/lib/api/registerer';
 import { RegistererState } from 'sip.js/lib/api/registerer-state';
 import { Subscriber } from 'sip.js/lib/api/subscriber';
 import { UserAgent } from 'sip.js/lib/api/user-agent';
-import { LogConnector, SIPExtension, UserAgentOptions } from 'sip.js/lib/api/user-agent-options';
+import {
+  LogConnector,
+  SIPExtension,
+  UserAgentOptions,
+  LogLevel as SIPLogLevel
+} from 'sip.js/lib/api/user-agent-options';
 import { IncomingInviteRequest, IncomingRequestMessage, TransportError } from 'sip.js/lib/core';
 
 import { ClientStatus, ReconnectionMode } from './enums';
 import * as Features from './features';
 import { HealthChecker } from './health-checker';
 import { increaseTimeout, jitter } from './lib/utils';
-import { log } from './logger';
+import { log, LogLevel } from './logger';
 import { sessionDescriptionHandlerFactory } from './session-description-handler';
 import { hour, second } from './time';
-import { IClientOptions, IRetry } from './types';
+import { HealthCheckerOptions, IClientOptions, IRetry } from './types';
 import { InviterOptions } from 'sip.js/lib/api';
 
 export type UAFactory = (options: UserAgentOptions) => UserAgent;
@@ -44,11 +49,11 @@ export interface ITransportDelegate {
 export interface ITransport extends EventEmitter<{
   reviveSessions: [];
   reviveSubscriptions: [];
-  invite: [{ invitation: Invitation; cancelled: any }];
+  invite: [{ invitation: Invitation; cancelled: { reason?: string } }];
   statusUpdate: [ClientStatus];
-  transportDisconnected: [any];
+  transportDisconnected: [[]];
 }> {
-  registeredPromise?: Promise<any>;
+  registeredPromise?: Promise<boolean>;
   registered: boolean;
   status: ClientStatus;
   delegate?: ITransportDelegate;
@@ -81,7 +86,7 @@ export class WrappedTransport extends Web.Transport {
    * with a new websocket, we call the function that normally causes the
    * disconnectPromise to be resolved after a timeout.
    */
-  protected disconnectPromise(options: any = {}): Promise<any> {
+  protected disconnectPromise(options: unknown = {}): Promise<{ overrideEvent: true }> {
     return pTimeout(super.disconnectPromise(), 1000, () => {
       log.debug('Fake-closing the the socket by ourselves.', this.constructor.name);
       (this as any).onClose({ code: 'fake', reason: 'Artificial timeout' });
@@ -91,15 +96,23 @@ export class WrappedTransport extends Web.Transport {
 
 const SIP_PRESENCE_EXPIRE = hour / second; // one hour in seconds
 
-const logLevelConversion: Record<Core.Levels, 'debug' | 'info' | 'warn' | 'error'> = {
+const logLevelConversion: Record<Core.Levels, LogLevel> = {
   [Core.Levels.debug]: 'debug',
   [Core.Levels.log]: 'info',
   [Core.Levels.warn]: 'warn',
   [Core.Levels.error]: 'error'
 };
 
+const otherLogLevelConversion: Record<SIPLogLevel, LogLevel> = {
+  log: 'info',
+  error: 'error',
+  debug: 'debug',
+  warn: 'warn'
+};
+
 const connector: LogConnector = (level, category, label, content) => {
-  const convertedLevel = typeof level === 'number' ? logLevelConversion[level] : level;
+  const logLevel: SIPLogLevel = typeof level === 'number' ? logLevelConversion[level] : level;
+  const convertedLevel = otherLogLevelConversion[logLevel];
   log.log(convertedLevel, content, category);
 };
 
@@ -114,18 +127,18 @@ export class ReconnectableTransport
   extends EventEmitter<{
     reviveSessions: [];
     reviveSubscriptions: [];
-    invite: [{ invitation: Invitation; cancelled: any }];
-    statusUpdate: [any];
-    transportDisconnected: [any];
+    invite: [{ invitation: Invitation; cancelled: { reason?: string } }];
+    statusUpdate: [ClientStatus];
+    transportDisconnected: [[]];
   }>
   implements ITransport
 {
-  public registeredPromise?: Promise<any>;
+  public registeredPromise?: Promise<boolean>;
   public registered = false;
   public status: ClientStatus = ClientStatus.DISCONNECTED;
   public delegate?: ITransportDelegate;
   private priority = false;
-  private unregisteredPromise?: Promise<any>;
+  private unregisteredPromise?: Promise<true>;
   private uaFactory: UAFactory;
   private uaOptions!: UserAgentOptions;
   private userAgent?: UserAgent;
@@ -140,6 +153,7 @@ export class ReconnectableTransport
   private wasWindowOffline = false;
   private healthChecker?: HealthChecker;
   private inviterOptions?: InviterOptions;
+  private healthCheckerOptions?: HealthCheckerOptions;
 
   constructor(uaFactory: UAFactory, options: IClientOptions) {
     super();
@@ -158,9 +172,8 @@ export class ReconnectableTransport
     const { account, transport, userAgentString } = options;
     const uri = UserAgent.makeURI(account.uri);
 
-    if (transport.inviterOptions !== undefined) {
-      this.inviterOptions = transport.inviterOptions;
-    }
+    this.inviterOptions = transport.inviterOptions;
+    this.healthCheckerOptions = transport.healthCheckerOptions;
 
     const modifiers = [Web.Modifiers.stripVideo];
     if (Features.isSafari) {
@@ -176,7 +189,7 @@ export class ReconnectableTransport
       authorizationUsername: account.user,
       authorizationPassword: account.password,
       logConnector: connector,
-      logLevel: 'warn',
+      logLevel: options.transport.logLevel ?? 'warn',
       sessionDescriptionHandlerFactory,
       sessionDescriptionHandlerFactoryOptions: {
         alwaysAcquireMediaFirst: transport.alwaysAcquireMediaFirst ?? Features.isFirefox,
@@ -208,7 +221,10 @@ export class ReconnectableTransport
 
     if (this.status === ClientStatus.CONNECTED) {
       log.info('Already registered.', this.constructor.name);
-      return this.registeredPromise;
+      if (this.registeredPromise) {
+        return this.registeredPromise;
+      }
+      return true;
     }
 
     this.updateStatus(ClientStatus.CONNECTING);
@@ -241,14 +257,12 @@ export class ReconnectableTransport
     this.registeredPromise = this.createRegisteredPromise();
     this.registerer?.register();
 
-    return this.registeredPromise
-      .then(success => {
-        this.healthChecker?.start();
-        return success;
-      })
-      .catch(e => {
-        return Promise.reject(e);
-      });
+    return this.registeredPromise!.then(success => {
+      this.healthChecker?.start();
+      return success;
+    }).catch(e => {
+      return Promise.reject(e);
+    });
   }
 
   // Unregister (and subsequently disconnect) to server.
@@ -404,7 +418,7 @@ export class ReconnectableTransport
   }
 
   private isOnlinePromise(mode: ReconnectionMode) {
-    return new Promise((resolve, reject) => {
+    return new Promise<boolean>((resolve, reject) => {
       const checkSocket = new WebSocket(this.uaOptions.transportOptions.wsServers, 'sip');
 
       const handlers = {
@@ -492,7 +506,7 @@ export class ReconnectableTransport
             // nothing more than informational hook into the core. That is, if you think
             // you should be trying to deal with a transport error here, you are likely wrong.
             log.error(
-              'A transport error has occurred while handling an incoming INVITE request.',
+              `A transport error has occurred while handling an incoming INVITE request. ${error.message}`,
               this.constructor.name
             );
           }
@@ -591,7 +605,7 @@ export class ReconnectableTransport
     this.userAgent.transport.on('disconnected', this.onTransportDisconnected.bind(this));
   }
 
-  private isOnline(mode: ReconnectionMode): Promise<any> {
+  private isOnline(mode: ReconnectionMode): Promise<boolean> {
     const hasConfiguredWsServer =
       this.uaOptions &&
       this.uaOptions.transportOptions &&
@@ -713,12 +727,12 @@ export class ReconnectableTransport
     if (this.registerer) {
       // Remove from UA's collection, not using this.registerer.dispose to
       // avoid unregistering.
-      delete this.userAgent.registerers[(this.registerer as any).id];
+      delete this.userAgent.registerers[(this.registerer as unknown as { id: string }).id];
     }
 
     this.registerer = new Registerer(this.userAgent, {});
 
-    return new Promise((resolve, reject) => {
+    return new Promise<boolean>((resolve, reject) => {
       // Handle outgoing session state changes.
       this.registerer!.stateChange.once(async (newState: RegistererState) => {
         switch (newState) {
@@ -733,6 +747,7 @@ export class ReconnectableTransport
             reject(new Error('Could not register.'));
             break;
           default:
+            resolve(false);
             break;
         }
       });
@@ -748,12 +763,12 @@ export class ReconnectableTransport
     if (this.unregisterer) {
       // Remove from UA's collection, not using this.registerer.dispose to
       // avoid unregistering.
-      delete this.userAgent.registerers[(this.unregisterer as any).id];
+      delete this.userAgent.registerers[(this.unregisterer as unknown as { id: string }).id];
     }
 
     this.unregisterer = new Registerer(this.userAgent);
 
-    return new Promise((resolve, reject) => {
+    return new Promise<true>(resolve => {
       // Handle outgoing session state changes.
       this.unregisterer!.stateChange.once(async (newState: RegistererState) => {
         if (newState === RegistererState.Unregistered) {
@@ -810,7 +825,7 @@ export class ReconnectableTransport
     }
 
     this.stopHealthChecker();
-    this.healthChecker = new HealthChecker(this.userAgent);
+    this.healthChecker = new HealthChecker(this.userAgent, this.healthCheckerOptions);
   }
 
   private onTransportDisconnected() {

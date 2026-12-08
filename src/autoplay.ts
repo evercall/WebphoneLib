@@ -14,7 +14,7 @@ interface IAutoplay {
 class AutoplaySingleton extends EventEmitter implements IAutoplay {
   public readonly allowed: Promise<void>;
 
-  private timer: number;
+  private timer?: number;
 
   constructor() {
     super();
@@ -54,7 +54,7 @@ class AutoplaySingleton extends EventEmitter implements IAutoplay {
     try {
       await playPromise;
       return true;
-    } catch (e) {
+    } catch {
       return false;
     }
   }

@@ -1,8 +1,11 @@
 /**
  * @hidden
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function getPropertyDescriptor(obj: any, name: string) {
+
+function getPropertyDescriptor<T extends object>(
+  obj: T,
+  name: string
+): PropertyDescriptor | undefined {
   if (obj) {
     return (
       Object.getOwnPropertyDescriptor(obj, name) ||
@@ -15,7 +18,11 @@ function getPropertyDescriptor(obj: any, name: string) {
  * Create immutable proxies for all `properties` on `obj` proxying to `impl`.
  * @hidden
  */
-export function createFrozenProxy<T>(obj: object, impl: T, properties: string[]): T {
+export function createFrozenProxy<T extends object, K extends Extract<keyof T, string>>(
+  obj: object,
+  impl: T,
+  properties: Readonly<K[]>
+): Readonly<T> {
   const missingDescriptors = properties.filter(
     name => getPropertyDescriptor(impl, name) === undefined
   );
@@ -30,18 +37,20 @@ export function createFrozenProxy<T>(obj: object, impl: T, properties: string[])
     properties.reduce((proxy, name) => {
       const desc = getPropertyDescriptor(impl, name);
 
-      if ('value' in desc) {
+      if ('value' in desc!) {
         if (typeof desc.value === 'function') {
+          // @ts-expect-error Name is keyof proxy
           proxy[name] = desc.value.bind(impl);
         } else {
+          // @ts-expect-error Name is keyof proxy
           proxy[name] = desc.value;
         }
         return proxy;
       } else {
         return Object.defineProperty(proxy, name, {
-          get: desc.get.bind(impl)
+          get: desc!.get!.bind(impl)
         });
       }
     }, obj)
-  ) as T;
+  ) as Readonly<T>;
 }

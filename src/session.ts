@@ -20,7 +20,7 @@ import { SessionStatus } from './enums';
 import { createFrozenProxy } from './lib/freeze';
 import { log } from './logger';
 import { checkAudioConnected } from './session-health';
-import { SessionMedia } from './session-media';
+import { InternalSession, SessionMedia } from './session-media';
 import { SessionStats } from './session-stats';
 import * as Time from './time';
 import { IMedia, IRemoteIdentity } from './types';
@@ -81,7 +81,7 @@ export interface ISession extends EventEmitter<{
   /**
    * @returns {Date} End time of the call.
    */
-  endTime: Date;
+  endTime?: Date;
 
   from: NameAddrHeader;
 
@@ -100,6 +100,8 @@ export interface ISession extends EventEmitter<{
    * @returns Promise<ISessionAccept>
    */
   accepted(): Promise<ISessionAccept>;
+
+  tried(): Promise<void>;
 
   /**
    * Promise that resolves when the session is terminated.
@@ -123,6 +125,7 @@ export interface ISession extends EventEmitter<{
    * @param {string} target - Number to transfer to.
    */
   blindTransfer(target: string): Promise<boolean>;
+  attendedTransfer(target: ISession): Promise<boolean>;
   bye(): void;
 
   /**
@@ -178,20 +181,19 @@ export class SessionImpl
   public holdState: boolean;
   public status: SessionStatus = SessionStatus.TRYING;
   public dtmfTonesSent: string = '';
+  private started: Date;
 
-  protected acceptedPromise: Promise<ISessionAccept>;
-  protected inviteOptions: InviterInviteOptions;
+  protected acceptedPromise!: Promise<ISessionAccept>;
+  protected inviteOptions?: InviterInviteOptions;
   protected session: Inviter | Invitation;
   protected terminatedReason?: string;
   protected cancelled?: ISessionCancelled;
   protected _remoteIdentity: IRemoteIdentity;
 
-  private acceptedSession: any;
-
-  private acceptPromise: Promise<void>;
-  private rejectPromise: Promise<void>;
+  private acceptPromise?: Promise<void>;
+  private rejectPromise?: Promise<void>;
   private terminatedPromise: Promise<string | void>;
-  private reinvitePromise: Promise<boolean>;
+  private reinvitePromise?: Promise<ISessionAccept | void>;
 
   private onTerminated: (sessionId: string) => void;
 
@@ -215,6 +217,8 @@ export class SessionImpl
     });
     this.onTerminated = onTerminated;
     this.isIncoming = isIncoming;
+
+    this.started = session.startTime ?? new Date();
 
     // Session stats will calculate a MOS value of the inbound channel every 5
     // seconds.
@@ -276,7 +280,7 @@ export class SessionImpl
     const callInfo = this.session.request.headers['Call-Info'];
     if (callInfo && callInfo[0]) {
       // ugly, not sure how to check if object with TS agreeing on my methods
-      return (callInfo[0] as { parsed?: any; raw: string }).raw.includes('answer-after=0');
+      return (callInfo[0] as { parsed?: unknown; raw: string }).raw.includes('answer-after=0');
     }
 
     return false;
@@ -286,15 +290,15 @@ export class SessionImpl
     if (this.isIncoming) {
       return this.remoteIdentity.phoneNumber;
     } else {
-      return this.session.request.to.uri.user;
+      return this.session.request.to.uri.user ?? '';
     }
   }
 
   get startTime(): Date {
-    return this.session.startTime;
+    return this.started;
   }
 
-  get endTime(): Date {
+  get endTime(): Date | undefined {
     return this.session.endTime;
   }
 
@@ -318,6 +322,10 @@ export class SessionImpl
     throw new Error('Should be implemented in superclass');
   }
 
+  public tried(): Promise<void> {
+    throw new Error('Should be implemented in superclass');
+  }
+
   public cancel(): Promise<void> {
     throw new Error('Should be implemented in superclass');
   }
@@ -331,7 +339,7 @@ export class SessionImpl
   }
 
   public async reinvite(modifiers: SessionDescriptionHandlerModifiers = []): Promise<void> {
-    await new Promise((resolve, reject) => {
+    this.reinvitePromise = new Promise<ISessionAccept | void>((resolve, reject) => {
       this.session.invite(
         this.makeInviteOptions({
           onAccept: resolve,
@@ -343,6 +351,7 @@ export class SessionImpl
         })
       );
     });
+    await this.reinvitePromise;
   }
 
   public hold(): Promise<boolean> {
@@ -354,7 +363,12 @@ export class SessionImpl
   }
 
   public async blindTransfer(target: string): Promise<boolean> {
-    return this.transfer(UserAgent.makeURI(target)).then(success => {
+    const uri = UserAgent.makeURI(target);
+    if (uri === undefined) {
+      throw new Error('blindTransfer target invalid URI');
+    }
+
+    return this.transfer(uri).then(success => {
       if (success) {
         this.bye();
       }
@@ -388,7 +402,7 @@ export class SessionImpl
   /**
    * Returns true if the DTMF was successful.
    */
-  public dtmf(tones: string, options?: any): boolean {
+  public dtmf(tones: string, options?: unknown): boolean {
     // Unfortunately there is no easy way to give feedback about the DTMF
     // tones. SIP.js uses one of two methods for sending the DTMF:
     //
@@ -402,6 +416,9 @@ export class SessionImpl
     // no feedback about the failure.
     //
     // For now only use the RTP method using the session description handler.
+    if (this.session.sessionDescriptionHandler === undefined) {
+      return false;
+    }
     const success = this.session.sessionDescriptionHandler.sendDtmf(tones, options);
     if (success) {
       this.dtmfTonesSent += tones;
@@ -411,15 +428,15 @@ export class SessionImpl
   }
 
   public get localStream() {
-    return (this.session as any).__streams.localStream;
+    return (this.session as unknown as InternalSession).__streams.localStream.stream;
   }
 
   public get remoteStream() {
-    return (this.session as any).__streams.remoteStream;
+    return (this.session as unknown as InternalSession).__streams.remoteStream;
   }
 
-  public freeze(): ISession {
-    return createFrozenProxy({}, this, [
+  public freeze() {
+    const properties = [
       'audioConnected',
       'autoAnswer',
       'endTime',
@@ -441,7 +458,6 @@ export class SessionImpl
       'blindTransfer',
       'bye',
       'dtmf',
-      'freeze',
       'hold',
       'reinvite',
       'reject',
@@ -458,7 +474,12 @@ export class SessionImpl
       'localStream',
       'remoteStream',
       'dtmfTonesSent'
-    ]);
+    ] as const;
+    return createFrozenProxy<ISession, (typeof properties)[number]>(
+      {},
+      this as ISession,
+      properties
+    );
   }
 
   protected makeInviteOptions({
@@ -468,6 +489,13 @@ export class SessionImpl
     onProgress,
     onTrying,
     sessionDescriptionHandlerModifiers = []
+  }: {
+    onAccept: (value: ISessionAccept | PromiseLike<ISessionAccept>) => void;
+    onReject: (value: ISessionAccept | PromiseLike<ISessionAccept>) => void;
+    onRejectThrow: (value: unknown) => void;
+    onProgress: () => void;
+    onTrying: () => void;
+    sessionDescriptionHandlerModifiers?: SessionDescriptionHandlerModifiers;
   }) {
     return {
       requestDelegate: {
@@ -481,12 +509,15 @@ export class SessionImpl
         },
         onReject: ({ message }: Core.IncomingResponse) => {
           log.info('Session is rejected.', this.constructor.name);
-          log.debug(message, this.constructor.name);
+          log.debug(JSON.stringify(message), this.constructor.name);
 
           onReject({
             accepted: false,
             rejectCode: message.statusCode,
-            rejectCause: CAUSE_MAPPING[message.statusCode],
+            rejectCause:
+              message.statusCode !== undefined && message.statusCode in CAUSE_MAPPING
+                ? CAUSE_MAPPING[message.statusCode as keyof typeof CAUSE_MAPPING]
+                : undefined,
             rejectPhrase: message.reasonPhrase
           });
         },
@@ -514,10 +545,10 @@ export class SessionImpl
     phoneNumber: string;
     displayName: string;
   } {
-    let phoneNumber: string = this.session.remoteIdentity.uri.user;
-    let displayName: string;
+    let phoneNumber: string = this.session.remoteIdentity.uri.user ?? '';
+    let displayName: string = '';
     if (this.session.assertedIdentity) {
-      phoneNumber = this.session.assertedIdentity.uri.user;
+      phoneNumber = this.session.assertedIdentity.uri.user ?? '';
       displayName = this.session.assertedIdentity.displayName;
     }
 
@@ -526,13 +557,16 @@ export class SessionImpl
 
   private async setHoldState(flag: boolean) {
     if (this.holdState === flag) {
-      return this.reinvitePromise;
+      await this.reinvitePromise;
+      return flag;
     }
 
     const modifiers = [];
     if (flag) {
       log.debug('Hold requested', this.constructor.name);
-      modifiers.push(this.session.sessionDescriptionHandler.holdModifier);
+      if (this.session.sessionDescriptionHandler !== undefined) {
+        modifiers.push(this.session.sessionDescriptionHandler?.holdModifier);
+      }
     } else {
       log.debug('Unhold requested', this.constructor.name);
     }
@@ -544,7 +578,8 @@ export class SessionImpl
     this.status = flag ? SessionStatus.ON_HOLD : SessionStatus.ACTIVE;
     this.emit('statusUpdate', { id: this.id, status: this.status });
 
-    return this.reinvitePromise;
+    await this.reinvitePromise;
+    return flag;
   }
 
   /**

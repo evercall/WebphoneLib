@@ -7,9 +7,9 @@ import { log } from './logger';
 class StatsAggregation {
   private stats: {
     count: number;
-    highest: number;
-    last: number;
-    lowest: number;
+    highest?: number;
+    last?: number;
+    lowest?: number;
     sum: number;
   } = {
     count: 0,
@@ -24,15 +24,15 @@ class StatsAggregation {
       this.stats.lowest = sample;
       this.stats.highest = sample;
     } else {
-      this.stats.lowest = Math.min(this.stats.lowest, sample);
-      this.stats.highest = Math.max(this.stats.highest, sample);
+      this.stats.lowest = Math.min(this.stats.lowest ?? Number.MAX_SAFE_INTEGER, sample);
+      this.stats.highest = Math.max(this.stats.highest ?? -Number.MIN_SAFE_INTEGER, sample);
     }
     this.stats.count += 1;
     this.stats.sum += sample;
     this.stats.last = sample;
   }
 
-  public get last(): number {
+  public get last(): number | undefined {
     return this.stats.last;
   }
 
@@ -44,15 +44,15 @@ class StatsAggregation {
     return this.stats.sum;
   }
 
-  public get lowest(): number {
+  public get lowest(): number | undefined {
     return this.stats.lowest;
   }
 
-  public get highest(): number {
+  public get highest(): number | undefined {
     return this.stats.highest;
   }
 
-  public get average(): number {
+  public get average(): number | undefined {
     if (this.count === 0) {
       return undefined;
     }
@@ -64,7 +64,7 @@ class StatsAggregation {
 export class SessionStats extends EventEmitter {
   public readonly mos: StatsAggregation = new StatsAggregation();
 
-  private statsTimer: number;
+  private statsTimer?: number;
   private statsInterval: number;
 
   public constructor(
@@ -110,25 +110,30 @@ export class SessionStats extends EventEmitter {
    * @return {boolean} False if report did not contain any useful stats.
    */
   private add(stats: RTCStatsReport): boolean {
-    let inbound: any;
-    let candidatePair: any;
+    let inbound: RTCInboundRtpStreamStats | undefined;
+    let candidatePair: RTCIceCandidatePairStats | undefined;
 
     for (const obj of stats.values()) {
       if (obj.type === 'inbound-rtp') {
-        inbound = obj;
+        inbound = obj as RTCInboundRtpStreamStats;
       } else if (obj.type === 'candidate-pair' && obj.nominated) {
         candidatePair = obj;
       }
     }
 
-    if (inbound && candidatePair) {
+    if (inbound !== undefined && candidatePair !== undefined) {
+      const fractionLost = (inbound.packetsLost ?? 0) / (inbound.packetsReceived ?? 0.0001);
+
       const measurement = {
-        jitter: inbound.jitter,
+        jitter: inbound.jitter ?? 0.1,
 
         // Firefox doesn't have `fractionLost`, fallback to calculating the total
         // packet loss. TODO: It would be better to calculate the fraction of lost
         // packets since the last measurement.
-        fractionLost: inbound.fractionLost || inbound.packetsLost / inbound.packetsReceived,
+        fractionLost:
+          'fractionLost' in inbound && typeof inbound.fractionLost === 'number'
+            ? inbound.fractionLost
+            : fractionLost,
 
         // Firefox doesn't have or expose this property. Fallback to using 50ms as
         // a guess for RTT.
@@ -181,7 +186,5 @@ export function calculateMOS({ rtt, jitter, fractionLost }: IMeasurement): numbe
   R = Math.max(R - fractionLost * 250, 0);
 
   // Convert the R into an MOS value (this is a known formula).
-  const MOS = 1 + 0.035 * R + 0.000007 * R * (R - 60) * (100 - R);
-
-  return MOS;
+  return 1 + 0.035 * R + 0.000007 * R * (R - 60) * (100 - R);
 }

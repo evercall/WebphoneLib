@@ -3,14 +3,21 @@ import { Inviter as SIPInviter } from 'sip.js/lib/api/inviter';
 
 import { SessionStatus } from './enums';
 import { ISessionAccept, SessionImpl } from './session';
+import { IMedia } from './types';
 
 export class Inviter extends SessionImpl {
   protected session: SIPInviter;
-  private progressedPromise: Promise<void>;
+  private progressedPromise!: Promise<void>;
   private triedPromise: Promise<void>;
 
-  constructor(options) {
+  constructor(options: {
+    session: SIPInviter;
+    media: IMedia;
+    onTerminated: (sessionId: string) => void;
+    isIncoming: boolean;
+  }) {
     super(options);
+    this.session = options.session;
 
     this.triedPromise = new Promise(tryingResolve => {
       this.progressedPromise = new Promise(progressResolve => {
@@ -39,12 +46,11 @@ export class Inviter extends SessionImpl {
     return this.acceptedPromise;
   }
 
-  public invite(): Promise<Core.OutgoingInviteRequest> {
-    return this.session.invite(this.inviteOptions).then((request: Core.OutgoingInviteRequest) => {
-      this.status = SessionStatus.RINGING;
-      this.emit('statusUpdate', { id: this.id, status: this.status });
-      return request;
-    });
+  public async invite(): Promise<Core.OutgoingInviteRequest> {
+    const request = await this.session.invite(this.inviteOptions);
+    this.status = SessionStatus.RINGING;
+    this.emit('statusUpdate', { id: this.id, status: this.status });
+    return request;
   }
 
   public async accept(): Promise<void> {

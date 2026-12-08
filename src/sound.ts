@@ -30,7 +30,7 @@ export class Sound {
     return this.samples.length > 0;
   }
 
-  public get volume(): number {
+  public get volume(): number | undefined {
     return this.options.volume;
   }
 
@@ -49,7 +49,7 @@ export class Sound {
     this.options.sinkId = newSinkId;
     if (Features.webaudio.setSinkId) {
       this.samples.forEach(s => {
-        (s as any).setSinkId(newSinkId);
+        s.setSinkId(newSinkId ?? 'default');
       });
     } else {
       log.warn('cannot set output device: setSinkId is not supported', 'sound');
@@ -57,7 +57,7 @@ export class Sound {
   }
 
   public async play(
-    { loop, timeout }: { loop: boolean; timeout: number } = { loop: false, timeout: undefined }
+    { loop, timeout }: { loop: boolean; timeout?: number } = { loop: false, timeout: undefined }
   ): Promise<void> {
     if (this.options.overlap && loop) {
       throw new Error('loop and overlap cannot be combined');
@@ -69,7 +69,7 @@ export class Sound {
     }
 
     const sample = new Audio();
-    sample.volume = clamp(this.options.volume, 0.0, 1.0);
+    sample.volume = clamp(this.options.volume ?? 1, 0.0, 1.0);
     sample.loop = loop;
     this.samples.push(sample);
 
@@ -96,7 +96,7 @@ export class Sound {
           // Set the output sink if applicable.
           if (this.options.sinkId) {
             if (Features.webaudio.setSinkId) {
-              await (sample as any).setSinkId(this.options.sinkId);
+              await sample.setSinkId(this.options.sinkId);
             } else {
               log.warn('cannot set output device: setSinkId is not supported', 'sound');
             }

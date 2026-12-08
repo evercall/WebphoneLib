@@ -23,7 +23,7 @@ import { InviterOptions } from 'sip.js/lib/api';
 
 // TODO: use EventTarget instead of EventEmitter.
 export type ClientEventEmitter = EventEmitter<{
-  subscriptionNotify: [string, string];
+  subscriptionNotify: [string, string | null];
   sessionAdded: [{ id: string }];
   sessionRemoved: [{ id: string }];
   subscriptionTerminated: [string];
@@ -32,6 +32,7 @@ export type ClientEventEmitter = EventEmitter<{
 }>;
 
 export interface IClient extends ClientEventEmitter {
+  defaultMedia: IMedia;
   /**
    * To setup a different voip account, sipserver or media devices. If you want
    * to adapt media devices it is better to do it on-the-fly by adapting the
@@ -72,6 +73,7 @@ export interface IClient extends ClientEventEmitter {
 
   subscribe(uri: string): Promise<void>;
   unsubscribe(uri: string): void;
+  resubscribe(uri: string): Promise<void>;
 
   getSession(id: string): ISession | undefined;
   getSessions(): ISession[];
@@ -152,6 +154,7 @@ export interface IClient extends ClientEventEmitter {
   /* tslint:enable:unified-signatures */
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 interface ISubscriptionNotification {
   request: Core.IncomingRequestMessage;
 }
@@ -161,7 +164,7 @@ interface ISubscriptionNotification {
  */
 export class ClientImpl
   extends EventEmitter<{
-    subscriptionNotify: [string, string];
+    subscriptionNotify: [string, string | null];
     sessionAdded: [{ id: string }];
     sessionRemoved: [{ id: string }];
     subscriptionTerminated: [string];
@@ -497,7 +500,7 @@ export class ClientImpl
         session.accepted(), // trying might not always emitted, in that case accepted might have < not sure anymore
         disconnectedPromise
       ]);
-    } catch (e) {
+    } catch {
       this.removeSession(session);
       log.error('Could not send an invite. Socket could be broken.', this.constructor.name);
       return Promise.reject(new Error('Could not send an invite. Socket could be broken.'));
@@ -559,7 +562,7 @@ type ClientCtor = new (options: IClientOptions) => IClient;
  * generally prevents using private attributes. But, even in Typescript there
  * are ways around this.
  */
-export const Client: ClientCtor = function (clientOptions: IClientOptions) {
+export const Client: ClientCtor = function (this: ClientCtor, clientOptions: IClientOptions) {
   const uaFactory = (options: UserAgentOptions) => {
     return new UserAgent(options);
   };
@@ -569,8 +572,8 @@ export const Client: ClientCtor = function (clientOptions: IClientOptions) {
   };
 
   const impl = new ClientImpl(uaFactory, transportFactory, clientOptions);
-  // @ts-expect-error improperly typed
-  createFrozenProxy(this, impl, [
+
+  const properties = [
     'attendedTransfer',
     'close',
     'connect',
@@ -590,5 +593,7 @@ export const Client: ClientCtor = function (clientOptions: IClientOptions) {
     'resubscribe',
     'subscribe',
     'unsubscribe'
-  ]);
+  ] as const;
+
+  return createFrozenProxy<IClient, (typeof properties)[number]>(this, impl, properties);
 } as unknown as ClientCtor;

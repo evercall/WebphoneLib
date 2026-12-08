@@ -1,5 +1,6 @@
 import { Session as UserAgentSession } from 'sip.js/lib/api/session';
 import * as Features from './features';
+import { SessionDescriptionHandler } from 'sip.js/lib/Web';
 
 export function checkAudioConnected(
   session: UserAgentSession,
@@ -16,7 +17,7 @@ export function checkAudioConnected(
   return new Promise((resolve, reject) => {
     session.once('SessionDescriptionHandler-created', () => {
       // We patched the sdh with peerConnection.
-      const pc = (session.sessionDescriptionHandler as any).peerConnection;
+      const pc = (session.sessionDescriptionHandler as SessionDescriptionHandler).peerConnection;
 
       // onconnectionstatechange is only supported on Chromium. For all other
       // browsers we look at the outbound-rtp stats to detect potentially broken

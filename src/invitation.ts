@@ -2,14 +2,22 @@ import { Invitation as SIPInvitation } from 'sip.js/lib/api/invitation';
 import { InvitationRejectOptions } from 'sip.js/lib/api/invitation-reject-options';
 
 import { SessionStatus } from './enums';
-import { ISessionAccept, SessionImpl } from './session';
+import { ISessionAccept, ISessionCancelled, SessionImpl } from './session';
+import { IMedia } from './types';
 
 export class Invitation extends SessionImpl {
   protected session: SIPInvitation;
-  private acceptedRef: any;
+  private acceptedRef?: (value: ISessionAccept | PromiseLike<ISessionAccept>) => void;
 
-  constructor(options) {
+  constructor(options: {
+    session: SIPInvitation;
+    media: IMedia;
+    onTerminated: (sessionId: string) => void;
+    isIncoming: boolean;
+    cancelled?: ISessionCancelled;
+  }) {
     super(options);
+    this.session = options.session;
 
     this.acceptedPromise = new Promise(resolve => {
       this.acceptedRef = resolve;
@@ -25,7 +33,8 @@ export class Invitation extends SessionImpl {
     return (this.session as SIPInvitation).accept().then(() => {
       this.status = SessionStatus.ACTIVE;
       this.emit('statusUpdate', { id: this.id, status: this.status });
-      this.acceptedRef({ accepted: true });
+
+      this.acceptedRef?.({ accepted: true });
 
       this.session.delegate = {
         onInvite: () => {
@@ -40,8 +49,9 @@ export class Invitation extends SessionImpl {
     return this.acceptedPromise;
   }
 
-  public reject(rejectOptions?: InvitationRejectOptions): Promise<void> {
-    return this.session.reject(rejectOptions).then(() => this.acceptedRef({ accepted: false }));
+  public async reject(rejectOptions?: InvitationRejectOptions): Promise<void> {
+    await this.session.reject(rejectOptions);
+    return this.acceptedRef?.({ accepted: false });
   }
 
   public async tried(): Promise<void> {
