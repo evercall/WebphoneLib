@@ -203,7 +203,11 @@ export class ClientImpl
     await this.disconnect();
 
     this.defaultMedia = options.media;
-    this.transport.configure(options);
+
+    // For some reason this gave an undefined error for transport despite it being caught by the upper if-guard
+    if (this.transport !== undefined) {
+      this.transport.configure(options);
+    }
 
     await this.connect();
   }
